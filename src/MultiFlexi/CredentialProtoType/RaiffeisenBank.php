@@ -108,60 +108,196 @@ class RaiffeisenBank extends \MultiFlexi\CredentialProtoType implements \MultiFl
         return self::$logo;
     }
 
+    /**
+     * Certificate check run by privileged processes (executor, housekeeper).
+     *
+     * 1. offline: client ID set, certificate readable and opening with CERT_PASS,
+     *    not expired - its public metadata goes to details (credential_check),
+     *    which is all the web UI ever sees;
+     * 2. live: one cheap mTLS call (account list, 1 item) - RB rejects a
+     *    blocked/terminated certificate with HTTP 401 even when the .p12 is
+     *    perfectly valid (yearly automatic block, spoje#20897).
+     *
+     * A process that may not read the certificate (web UI as www-data) gets
+     * Unknown: never stored, never blocking, the stored result of the
+     * privileged check stays authoritative.
+     */
     #[\Override]
     public function checkAvailability(): \MultiFlexi\CredentialCheckResult
     {
-        $f        = fn (string $c) => (string) ($this->configFieldsInternal->getFieldByCode($c)?->getValue() ?? '');
-        $certFile = $f('CERT_FILE');
-        $certPass = $f('CERT_PASS');
-        $clientId = $f('XIBMCLIENTID');
+        $clientId = $this->fieldValue('XIBMCLIENTID');
+        $certPass = $this->fieldValue('CERT_PASS');
 
-        // 1) Offline validation
-        if ($clientId === '' || $certFile === '' || !is_readable($certFile)) {
-            return new \MultiFlexi\CredentialCheckResult(
-                \MultiFlexi\CredentialState::Misconfigured,
-                _('Client ID or readable certificate file is missing'),
-                time(),
+        if ($clientId === '') {
+            return self::result(\MultiFlexi\CredentialState::Misconfigured, _('Client ID (XIBMCLIENTID) is not set'));
+        }
+
+        try {
+            $blob = $this->certificateSource()->fetch();
+        } catch (\MultiFlexi\Security\SecretUnavailableException $exc) {
+            return $exc->isAccessDenied()
+                ? new \MultiFlexi\CredentialCheckResult(\MultiFlexi\CredentialState::Unknown, $exc->getMessage(), time(), 0)
+                : self::result(\MultiFlexi\CredentialState::Misconfigured, $exc->getMessage());
+        }
+
+        try {
+            $certificate = \MultiFlexi\Security\CertificateInfo::fromBlob($blob, $certPass);
+        } catch (\MultiFlexi\Security\CertificateException $exc) {
+            return self::result(\MultiFlexi\CredentialState::Misconfigured, $exc->getMessage());
+        }
+
+        unset($blob);
+        $details = $certificate->toDetails();
+
+        if ($certificate->isExpired()) {
+            return self::result(\MultiFlexi\CredentialState::Misconfigured, sprintf(_('Certificate expired on %s'), date('Y-m-d', $certificate->validTo)), 3600, $details);
+        }
+
+        if ($certificate->isNotYetValid()) {
+            return self::result(\MultiFlexi\CredentialState::Misconfigured, sprintf(_('Certificate is valid only from %s'), date('Y-m-d', $certificate->validFrom)), 3600, $details);
+        }
+
+        // Do not spend a request of an exhausted daily budget on a health check.
+        $budgetReset = $this->dailyBudgetExhaustedUntil($certificate);
+
+        if ($budgetReset !== null) {
+            return self::result(
+                \MultiFlexi\CredentialState::Available,
+                sprintf(_('Daily API budget exhausted until %s - live check skipped'), date('Y-m-d H:i', $budgetReset)),
+                max(60, $budgetReset - time()),
+                $details,
             );
         }
 
-        $certContent = file_get_contents($certFile);
+        $live = $this->liveCheck($clientId, $certPass, $details);
 
-        if ($certContent === false || !openssl_pkcs12_read($certContent, $certs, $certPass)) {
-            return new \MultiFlexi\CredentialCheckResult(
-                \MultiFlexi\CredentialState::Misconfigured,
-                _('Cannot open certificate with the given password'),
-                time(),
-            );
+        if ($live->state === \MultiFlexi\CredentialState::Available && $certificate->daysRemaining() < 30) {
+            return self::result(\MultiFlexi\CredentialState::Available, sprintf(_('Certificate expires in %d days'), $certificate->daysRemaining()), $live->ttl, $details);
         }
 
-        // 2) Respect the rate-limit budget — avoid spending a request when exhausted
-        $rateFile = (string) ($this->configFieldsProvided->getFieldByCode('RBAPI_RATE_LIMIT_JSON_FILE')?->getValue() ?? '');
+        return $live;
+    }
 
-        if ($rateFile !== '' && is_readable($rateFile)) {
-            $rateContent = file_get_contents($rateFile);
+    /**
+     * Map a failed Premium API call to a check result.
+     *
+     * @param array<string, string> $details certificate metadata to keep
+     */
+    public static function resultFromApiError(\Throwable $exc, array $details = []): \MultiFlexi\CredentialCheckResult
+    {
+        $code = (int) $exc->getCode();
+        $class = $exc::class;
 
-            if ($rateContent !== false) {
-                $rates = json_decode($rateContent, true);
+        if (str_ends_with($class, 'RateLimitExceededException') || $code === 429) {
+            return self::result(\MultiFlexi\CredentialState::Available, _('API rate limit reached - live check skipped'), 300, $details);
+        }
 
-                if (isset($rates['remaining']) && (int) $rates['remaining'] <= 0) {
-                    return new \MultiFlexi\CredentialCheckResult(
-                        \MultiFlexi\CredentialState::Available,
-                        _('Rate budget exhausted — assuming available'),
-                        time(),
-                        60,
-                    );
-                }
+        if (str_ends_with($class, 'OutageException')) {
+            return self::result(\MultiFlexi\CredentialState::Unavailable, _('Raiffeisenbank API outage').': '.$exc->getMessage(), 300, $details);
+        }
+
+        if ($code === 401 || $code === 403) {
+            // e.g. "Raiffeisenbank API HTTP 401 UNAUTHORISED: Certificate is blocked"
+            return self::result(\MultiFlexi\CredentialState::Misconfigured, $exc->getMessage(), 900, $details);
+        }
+
+        return self::result(\MultiFlexi\CredentialState::Unavailable, $exc->getMessage(), 300, $details);
+    }
+
+    /**
+     * Where the certificate comes from. File today; an encrypted field or a
+     * secret manager can be plugged in here later.
+     */
+    protected function certificateSource(): \MultiFlexi\Security\SecretSource
+    {
+        return new \MultiFlexi\Security\FileSecretSource($this->fieldValue('CERT_FILE'));
+    }
+
+    /**
+     * One authenticated Premium API call.
+     *
+     * @param array<string, string> $details
+     */
+    protected function liveCheck(string $clientId, string $certPass, array $details): \MultiFlexi\CredentialCheckResult
+    {
+        if (!self::premiumApiAvailable()) {
+            return self::result(\MultiFlexi\CredentialState::Available, _('Certificate is valid; live check skipped (php-vitexsoftware-rbczpremiumapi not installed)'), 300, $details);
+        }
+
+        try {
+            $client = new \VitexSoftware\Raiffeisenbank\ApiClient([
+                'clientid' => $clientId,
+                'cert' => [$this->fieldValue('CERT_FILE'), $certPass],
+                'rate_limit_path' => $this->rateLimitFile(),
+                'rate_limit_wait' => false,
+                'timeout' => 30,
+            ]);
+            (new \VitexSoftware\Raiffeisenbank\PremiumAPI\GetAccountsApi($client))->getAccounts('multiflexi-check-'.bin2hex(random_bytes(6)), 1, 1);
+        } catch (\Throwable $exc) {
+            return self::resultFromApiError($exc, $details);
+        }
+
+        return self::result(\MultiFlexi\CredentialState::Available, '', 3600, $details);
+    }
+
+    protected function fieldValue(string $code): string
+    {
+        return (string) ($this->configFieldsInternal->getFieldByCode($code)?->getValue()
+            ?? $this->configFieldsProvided->getFieldByCode($code)?->getValue()
+            ?? '');
+    }
+
+    /**
+     * @param array<string, string> $details
+     */
+    private static function result(\MultiFlexi\CredentialState $state, string $message, int $ttl = 300, array $details = []): \MultiFlexi\CredentialCheckResult
+    {
+        return new \MultiFlexi\CredentialCheckResult($state, $message, time(), $ttl, $details);
+    }
+
+    private static function premiumApiAvailable(): bool
+    {
+        if (!class_exists(\VitexSoftware\Raiffeisenbank\PremiumAPI\GetAccountsApi::class)) {
+            $autoload = '/usr/share/php/Raiffeisenbank/autoload.php';
+
+            if (is_readable($autoload)) {
+                require_once $autoload;
             }
         }
 
-        // 3) Live authenticated call via RB Premium connector (add dependency when available).
-        // Until then, certificate validity is sufficient as a gate.
-        return new \MultiFlexi\CredentialCheckResult(
-            \MultiFlexi\CredentialState::Available,
-            '',
-            time(),
-            300,
-        );
+        return class_exists(\VitexSoftware\Raiffeisenbank\PremiumAPI\GetAccountsApi::class);
+    }
+
+    private function rateLimitFile(): string
+    {
+        return $this->fieldValue('RBAPI_RATE_LIMIT_JSON_FILE') ?: \MultiFlexi\Defaults::$MULTIFLEXI_TMP.'/rbczpremiumapi_rates.json';
+    }
+
+    /**
+     * Reset time of an exhausted daily rate budget of this certificate, null when budget remains.
+     */
+    private function dailyBudgetExhaustedUntil(\MultiFlexi\Security\CertificateInfo $certificate): ?int
+    {
+        $file = $this->rateLimitFile();
+
+        if (!is_readable($file)) {
+            return null;
+        }
+
+        $rates = json_decode((string) @file_get_contents($file), true);
+
+        if (!\is_array($rates)) {
+            return null;
+        }
+
+        foreach ([$certificate->serialDec, strtolower($certificate->serialHex)] as $key) {
+            $day = $rates[$key]['day'] ?? null;
+
+            if (\is_array($day) && isset($day['remaining'], $day['timestamp']) && (int) $day['remaining'] <= 0 && (int) $day['timestamp'] > time()) {
+                return (int) $day['timestamp'];
+            }
+        }
+
+        return null;
     }
 }

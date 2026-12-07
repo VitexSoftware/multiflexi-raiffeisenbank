@@ -10,7 +10,8 @@
         }
     ],
     "require": {
-        "vitexsoftware/multiflexi-core": ">=2.9"
+        "vitexsoftware/multiflexi-core": ">=2.9",
+        "vitexsoftware/rbczpremiumapi": ">=1.6"
     },
     "minimum-stability": "dev",
     "autoload": {

@@ -1,3 +1,21 @@
+multiflexi-raiffeisenbank (2.2.0) UNRELEASED; urgency=medium
+
+  * checkAvailability(): live mTLS call (account list) after the offline
+    checks, so a certificate blocked or terminated by the bank (HTTP 401,
+    e.g. the yearly automatic block) is reported as Misconfigured instead
+    of "available" (spoje#20897). Expired certificates are Misconfigured,
+    expiry within 30 days is reported. Certificate metadata is stored in
+    credential_check details.
+  * A process that may not read the certificate (web UI as www-data) gets
+    Unknown - never cached, never blocking.
+  * Fix the rate budget lookup (store is keyed by certificate serial).
+  * UI: certificate panel rendered from credential_check only; the web UI
+    no longer opens the certificate file.
+  * Depends on php-vitexsoftware-multiflexi-core >= 2.13.0 and
+    php-vitexsoftware-rbczpremiumapi.
+
+ -- vitex <info@vitexsoftware.cz>  Mon, 07 Dec 2026 13:00:00 +0100
+
 multiflexi-raiffeisenbank (2.1.0) UNRELEASED; urgency=medium
 
   * RaiffeisenBank prototype: add checkAvailability() — offline certificate

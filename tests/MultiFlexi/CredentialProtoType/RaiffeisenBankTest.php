@@ -22,17 +22,17 @@ class RaiffeisenBankTest extends TestCase
 {
     public function testName(): void
     {
-        $this->assertNotEmpty(RaiffeisenBank::name());
+        $this->assertNotEmpty((new RaiffeisenBank())->name());
     }
 
     public function testDescription(): void
     {
-        $this->assertNotEmpty(RaiffeisenBank::description());
+        $this->assertNotEmpty((new RaiffeisenBank())->description());
     }
 
     public function testUuid(): void
     {
-        $uuid = RaiffeisenBank::uuid();
+        $uuid = (new RaiffeisenBank())->uuid();
         $this->assertMatchesRegularExpression(
             '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/',
             $uuid,
@@ -41,6 +41,6 @@ class RaiffeisenBankTest extends TestCase
 
     public function testLogo(): void
     {
-        $this->assertSame('RaiffeisenBank.svg', RaiffeisenBank::logo());
+        $this->assertSame('RaiffeisenBank.svg', (new RaiffeisenBank())->logo());
     }
 }

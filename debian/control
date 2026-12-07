@@ -11,7 +11,7 @@ Rules-Requires-Root: no
 Package: multiflexi-raiffeisenbank
 Architecture: all
 Multi-Arch: foreign
-Depends: ${misc:Depends}, php-vitexsoftware-multiflexi-core (>= 2.9), multiflexi-cli (>= 2.2.0)
+Depends: ${misc:Depends}, php-vitexsoftware-multiflexi-core (>= 2.13.0), php-vitexsoftware-rbczpremiumapi (>= 1.6), multiflexi-cli (>= 2.2.0)
 Description: MultiFlexi RaiffeisenBank credential prototype
  RaiffeisenBank Premium API credential prototype for MultiFlexi core.
  Provides the CredentialProtoType class that defines account number,
@@ -25,3 +25,7 @@ Description: MultiFlexi RaiffeisenBank UI components
  RaiffeisenBank connection dialog for MultiFlexi web interface.
  Displays certificate validity, issuer information, rate limits
  and other technical details in the credential configuration form.
+ .
+ The web interface never opens the certificate: it shows the metadata
+ stored by the credential availability check, which runs as the
+ multiflexi user (housekeeper, executor).
