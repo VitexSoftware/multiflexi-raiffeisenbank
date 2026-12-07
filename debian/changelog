@@ -6,8 +6,9 @@ multiflexi-raiffeisenbank (2.2.0) UNRELEASED; urgency=medium
     of "available" (spoje#20897). Expired certificates are Misconfigured,
     expiry within 30 days is reported. Certificate metadata is stored in
     credential_check details.
-  * A process that may not read the certificate (web UI as www-data) gets
-    Unknown - never cached, never blocking.
+  * A process that may not read the certificate (web UI as www-data), or a
+    CERT_FILE outside MULTIFLEXI_SECRETS_DIRS, gets Unknown - never cached,
+    never blocking, no file probing through the user-editable path.
   * Fix the rate budget lookup (store is keyed by certificate serial).
   * UI: certificate panel rendered from credential_check only; the web UI
     no longer opens the certificate file.

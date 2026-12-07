@@ -37,6 +37,12 @@ class OfflineRaiffeisenBank extends RaiffeisenBank
     }
 
     #[\Override]
+    protected function certificateSource(): \MultiFlexi\Security\SecretSource
+    {
+        return new \MultiFlexi\Security\FileSecretSource($this->fieldValue('CERT_FILE'), [RaiffeisenBankCheckTest::dir()]);
+    }
+
+    #[\Override]
     protected function liveCheck(string $clientId, string $certPass, array $details): CredentialCheckResult
     {
         ++$this->liveCalls;
@@ -67,6 +73,22 @@ class RaiffeisenBankCheckTest extends TestCase
     {
         array_map('unlink', glob(self::$dir.'/*') ?: []);
         @rmdir(self::$dir);
+    }
+
+    public static function dir(): string
+    {
+        return self::$dir;
+    }
+
+    public function testCertificateOutsideAllowedDirIsUnknown(): void
+    {
+        $proto = new RaiffeisenBank();
+        $proto->fieldsInternal()->getFieldByCode('XIBMCLIENTID')?->setValue('client');
+        $proto->fieldsInternal()->getFieldByCode('CERT_FILE')?->setValue('/etc/hostname');
+        $result = $proto->checkAvailability();
+
+        $this->assertSame(CredentialState::Unknown, $result->state);
+        $this->assertSame(0, $result->ttl);
     }
 
     public function testMissingClientIdIsMisconfigured(): void

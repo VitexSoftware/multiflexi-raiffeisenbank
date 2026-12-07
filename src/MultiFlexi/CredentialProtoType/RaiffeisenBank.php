@@ -118,9 +118,10 @@ class RaiffeisenBank extends \MultiFlexi\CredentialProtoType implements \MultiFl
      *    blocked/terminated certificate with HTTP 401 even when the .p12 is
      *    perfectly valid (yearly automatic block, spoje#20897).
      *
-     * A process that may not read the certificate (web UI as www-data) gets
-     * Unknown: never stored, never blocking, the stored result of the
-     * privileged check stays authoritative.
+     * A process that may not read the certificate (web UI as www-data), or a
+     * CERT_FILE outside MULTIFLEXI_SECRETS_DIRS (the path is user-editable, the
+     * reader privileged - no file probing), gets Unknown: never stored, never
+     * blocking, the stored result of the privileged check stays authoritative.
      */
     #[\Override]
     public function checkAvailability(): \MultiFlexi\CredentialCheckResult
@@ -135,7 +136,7 @@ class RaiffeisenBank extends \MultiFlexi\CredentialProtoType implements \MultiFl
         try {
             $blob = $this->certificateSource()->fetch();
         } catch (\MultiFlexi\Security\SecretUnavailableException $exc) {
-            return $exc->isAccessDenied()
+            return $exc->isUndecidable()
                 ? new \MultiFlexi\CredentialCheckResult(\MultiFlexi\CredentialState::Unknown, $exc->getMessage(), time(), 0)
                 : self::result(\MultiFlexi\CredentialState::Misconfigured, $exc->getMessage());
         }
